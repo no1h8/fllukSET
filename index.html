@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="ru">
 <head>
@@ -109,9 +110,21 @@ button:hover{background:#353a47;border-color:#4a5060}button:disabled{opacity:.5;
  const REFRESH_KEY = "stream_control_refresh";
  const VERIFIER_KEY = "stream_control_pkce_verifier";
  const STATE_KEY = "stream_control_oauth_state";
+
+ // Переносим старые токены из sessionStorage в постоянное хранилище
+ if (!localStorage.getItem(TOKEN_KEY) && sessionStorage.getItem(TOKEN_KEY)) {
+  localStorage.setItem(TOKEN_KEY, sessionStorage.getItem(TOKEN_KEY));
+ }
+ if (!localStorage.getItem(REFRESH_KEY) && sessionStorage.getItem(REFRESH_KEY)) {
+  localStorage.setItem(REFRESH_KEY, sessionStorage.getItem(REFRESH_KEY));
+ }
+
+ sessionStorage.removeItem(TOKEN_KEY);
+ sessionStorage.removeItem(REFRESH_KEY);
+
  const $ = id => document.getElementById(id);
- let accessToken = sessionStorage.getItem(TOKEN_KEY) || "";
- let refreshToken = sessionStorage.getItem(REFRESH_KEY) || "";
+ let accessToken = localStorage.getItem(TOKEN_KEY) || "";
+ let refreshToken = localStorage.getItem(REFRESH_KEY) || "";
  let user = null, selectedGameId = "", selectedGameName = "", searchTimer = null, toastTimer = null;
 
  function setStatus(message, type="") {
@@ -119,147 +132,399 @@ button:hover{background:#353a47;border-color:#4a5060}button:disabled{opacity:.5;
   $("status").innerHTML = '<span class="dot"></span><span></span>';
   $("status").lastElementChild.textContent = message;
  }
+
  function toast(message) {
-  $("toast").textContent = message; $("toast").classList.add("show");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2600);
+  $("toast").textContent = message;
+  $("toast").classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2600);
  }
+
  function setConnected(yes) {
   $("connection").textContent = yes ? "● TWITCH ПОДКЛЮЧЁН" : "● НЕ ПОДКЛЮЧЕНО";
   $("connection").style.color = yes ? "#8be0b5" : "#c5a1ff";
-  $("disconnect").disabled = !yes; $("connect").disabled = yes;
+  $("disconnect").disabled = !yes;
+  $("connect").disabled = yes;
   ["title","category","tags","language","apply","reload"].forEach(id => $(id).disabled = !yes);
   document.querySelectorAll("[data-ccl],#ccl-mature").forEach(el => el.disabled = !yes || el.id === "ccl-mature");
  }
+
  function base64url(bytes) {
-  let binary = ""; bytes.forEach(b => binary += String.fromCharCode(b));
+  let binary = "";
+  bytes.forEach(b => binary += String.fromCharCode(b));
   return btoa(binary).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
  }
+
  async function sha256(text) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
  }
+
  function randomString(length=64) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
   const bytes = crypto.getRandomValues(new Uint8Array(length));
   return Array.from(bytes, b => chars[b % chars.length]).join("");
  }
+
  async function connect() {
   const verifier = randomString(64), state = randomString(32);
-  sessionStorage.setItem(VERIFIER_KEY, verifier); sessionStorage.setItem(STATE_KEY, state);
+  sessionStorage.setItem(VERIFIER_KEY, verifier);
+  sessionStorage.setItem(STATE_KEY, state);
   const challenge = base64url(await sha256(verifier));
   const url = new URL("https://id.twitch.tv/oauth2/authorize");
   url.search = new URLSearchParams({
-   response_type:"code", client_id:CLIENT_ID, redirect_uri:REDIRECT_URI,
-   scope:SCOPES.join(" "), state, code_challenge:challenge, code_challenge_method:"S256"
+   response_type:"code",
+   client_id:CLIENT_ID,
+   redirect_uri:REDIRECT_URI,
+   scope:SCOPES.join(" "),
+   state,
+   code_challenge:challenge,
+   code_challenge_method:"S256"
   }).toString();
   location.assign(url.toString());
  }
+
  async function exchangeCode() {
   const params = new URLSearchParams(location.search);
   const code = params.get("code"), returnedState = params.get("state");
   if (!code) return false;
+
   const expectedState = sessionStorage.getItem(STATE_KEY);
   const verifier = sessionStorage.getItem(VERIFIER_KEY);
-  if (!expectedState || returnedState !== expectedState || !verifier) throw new Error("Не удалось проверить OAuth state. Нажми «Подключить Twitch» ещё раз.");
+
+  if (!expectedState || returnedState !== expectedState || !verifier) {
+   throw new Error("Не удалось проверить OAuth state. Нажми «Подключить Twitch» ещё раз.");
+  }
+
   const body = new URLSearchParams({
-   client_id:CLIENT_ID, code, code_verifier:verifier, grant_type:"authorization_code", redirect_uri:REDIRECT_URI
+   client_id:CLIENT_ID,
+   code,
+   code_verifier:verifier,
+   grant_type:"authorization_code",
+   redirect_uri:REDIRECT_URI
   });
-  const res = await fetch("https://id.twitch.tv/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body});
+
+  const res = await fetch("https://id.twitch.tv/oauth2/token", {
+   method:"POST",
+   headers:{"Content-Type":"application/x-www-form-urlencoded"},
+   body
+  });
+
   const data = await res.json();
-  if (!res.ok) throw new Error(data.message || data.error_description || "Twitch не выдал токен.");
-  accessToken = data.access_token; refreshToken = data.refresh_token || "";
-  sessionStorage.setItem(TOKEN_KEY,accessToken);
-  if (refreshToken) sessionStorage.setItem(REFRESH_KEY,refreshToken);
-  sessionStorage.removeItem(VERIFIER_KEY); sessionStorage.removeItem(STATE_KEY);
+
+  if (!res.ok) {
+   throw new Error(data.message || data.error_description || "Twitch не выдал токен.");
+  }
+
+  accessToken = data.access_token;
+  refreshToken = data.refresh_token || "";
+
+  localStorage.setItem(TOKEN_KEY, accessToken);
+  if (refreshToken) {
+   localStorage.setItem(REFRESH_KEY, refreshToken);
+  }
+
+  sessionStorage.removeItem(VERIFIER_KEY);
+  sessionStorage.removeItem(STATE_KEY);
+
   history.replaceState({},document.title,REDIRECT_URI);
   return true;
  }
- async function api(path, options={}) {
-  const res = await fetch("https://api.twitch.tv/helix/"+path,{
-   ...options, headers:{ "Client-Id":CLIENT_ID, "Authorization":"Bearer "+accessToken,
-    ...(options.body ? {"Content-Type":"application/json"} : {}), ...(options.headers||{})}
+
+ // Обновление Access Token через Refresh Token
+ async function refreshAccessToken() {
+  if (!refreshToken) {
+   throw new Error("Нет Refresh Token. Подключи Twitch заново.");
+  }
+
+  const body = new URLSearchParams({
+   client_id:CLIENT_ID,
+   grant_type:"refresh_token",
+   refresh_token:refreshToken
   });
-  if (res.status === 401) throw new Error("Авторизация Twitch истекла. Отключи аккаунт и подключи заново.");
-  const data = res.status === 204 ? null : await res.json().catch(()=>null);
-  if (!res.ok) throw new Error(data?.message || "Ошибка Twitch API ("+res.status+").");
-  return data;
+
+  const res = await fetch("https://id.twitch.tv/oauth2/token", {
+   method:"POST",
+   headers:{"Content-Type":"application/x-www-form-urlencoded"},
+   body
+  });
+
+  const data = await res.json().catch(() => ({}));
+
+  if (!res.ok || !data.access_token || !data.refresh_token) {
+   // Старый Refresh Token больше не действует
+   accessToken = "";
+   refreshToken = "";
+   localStorage.removeItem(TOKEN_KEY);
+   localStorage.removeItem(REFRESH_KEY);
+
+   throw new Error(
+    data.message ||
+    data.error_description ||
+    "Не удалось обновить авторизацию Twitch. Подключи аккаунт заново."
+   );
+  }
+
+  // Twitch выдаёт новую пару токенов — сохраняем оба
+  accessToken = data.access_token;
+  refreshToken = data.refresh_token;
+
+  localStorage.setItem(TOKEN_KEY, accessToken);
+  localStorage.setItem(REFRESH_KEY, refreshToken);
  }
+
  async function validateToken() {
-  const res = await fetch("https://id.twitch.tv/oauth2/validate",{headers:{Authorization:"OAuth "+accessToken}});
+  let res = await fetch("https://id.twitch.tv/oauth2/validate", {
+   headers:{Authorization:"OAuth "+accessToken}
+  });
+
+  // Если Access Token истёк — пробуем обновить его
+  if (res.status === 401 && refreshToken) {
+   await refreshAccessToken();
+
+   res = await fetch("https://id.twitch.tv/oauth2/validate", {
+    headers:{Authorization:"OAuth "+accessToken}
+   });
+  }
+
   if (!res.ok) return false;
+
   const data = await res.json();
-  if (!data.scopes?.includes("channel:manage:broadcast")) throw new Error("У приложения нет разрешения channel:manage:broadcast. Переподключи Twitch.");
+
+  if (!data.scopes?.includes("channel:manage:broadcast")) {
+   throw new Error("У приложения нет разрешения channel:manage:broadcast. Переподключи Twitch.");
+  }
+
   return data;
  }
+
+ async function api(path, options={}) {
+  const request = () => fetch("https://api.twitch.tv/helix/"+path, {
+   ...options,
+   headers:{
+    "Client-Id":CLIENT_ID,
+    "Authorization":"Bearer "+accessToken,
+    ...(options.body ? {"Content-Type":"application/json"} : {}),
+    ...(options.headers||{})
+   }
+  });
+
+  let res = await request();
+
+  // При 401 обновляем токен и повторяем запрос
+  if (res.status === 401 && refreshToken) {
+   await refreshAccessToken();
+   res = await request();
+  }
+
+  if (res.status === 401) {
+   throw new Error("Авторизация Twitch истекла. Отключи аккаунт и подключи заново.");
+  }
+
+  const data = res.status === 204 ? null : await res.json().catch(()=>null);
+
+  if (!res.ok) {
+   throw new Error(data?.message || "Ошибка Twitch API ("+res.status+").");
+  }
+
+  return data;
+ }
+
  async function loadChannel() {
   const validation = await validateToken();
-  if (!validation) throw new Error("Токен больше не действует. Отключи Twitch и подключи заново.");
+
+  if (!validation) {
+   throw new Error("Токен больше не действует. Отключи Twitch и подключи заново.");
+  }
+
   const data = await api("channels?broadcaster_id="+encodeURIComponent(validation.user_id));
   const channel = data.data?.[0];
-  if (!channel) throw new Error("Не удалось получить настройки канала.");
+
+  if (!channel) {
+   throw new Error("Не удалось получить настройки канала.");
+  }
+
   user = {id:validation.user_id, login:validation.login};
+
   $("accountNote").textContent = "Подключено как "+validation.login+". Настройки загружены с Twitch.";
   $("title").value = channel.title || "";
   $("tags").value = (channel.tags || []).join(", ");
   $("language").value = channel.broadcaster_language || "other";
-  selectedGameId = channel.game_id || ""; selectedGameName = channel.game_name || "";
+
+  selectedGameId = channel.game_id || "";
+  selectedGameName = channel.game_name || "";
   $("category").value = selectedGameName;
+
   const labels = new Set(channel.content_classification_labels || []);
   document.querySelectorAll("[data-ccl]").forEach(el => el.checked = labels.has(el.dataset.ccl));
   $("ccl-mature").checked = labels.has("MatureGame");
-  $("categoryNote").textContent = selectedGameId ? "Текущая категория загружена из Twitch." : "Категория не выбрана.";
-  updateCounters(); setConnected(true); setStatus("Настройки канала загружены.", "ok");
+
+  $("categoryNote").textContent = selectedGameId
+   ? "Текущая категория загружена из Twitch."
+   : "Категория не выбрана.";
+
+  updateCounters();
+  setConnected(true);
+  setStatus("Настройки канала загружены.", "ok");
  }
+
  function updateCounters() {
   $("titleCount").textContent = $("title").value.length+" / 140";
   const count = $("tags").value.split(",").map(s=>s.trim()).filter(Boolean).length;
-  $("tagCount").textContent = count+" / 10"; $("tagCount").classList.toggle("warn",count>10);
+  $("tagCount").textContent = count+" / 10";
+  $("tagCount").classList.toggle("warn",count>10);
  }
+
  async function searchCategories() {
   const q = $("category").value.trim(), box = $("suggestions");
-  selectedGameId = ""; selectedGameName = "";
-  if (q.length < 2) {box.style.display="none";return;}
+  selectedGameId = "";
+  selectedGameName = "";
+
+  if (q.length < 2) {
+   box.style.display="none";
+   return;
+  }
+
   try {
    const data = await api("search/categories?query="+encodeURIComponent(q)+"&first=8");
    box.replaceChildren();
+
    data.data.forEach(game => {
-    const b = document.createElement("button"); b.type="button"; b.textContent=game.name;
-    b.addEventListener("click",()=>{selectedGameId=game.id;selectedGameName=game.name;$("category").value=game.name;box.style.display="none";$("categoryNote").textContent="Выбрана категория Twitch: "+game.name;});
+    const b = document.createElement("button");
+    b.type="button";
+    b.textContent=game.name;
+
+    b.addEventListener("click",()=>{
+     selectedGameId=game.id;
+     selectedGameName=game.name;
+     $("category").value=game.name;
+     box.style.display="none";
+     $("categoryNote").textContent="Выбрана категория Twitch: "+game.name;
+    });
+
     box.appendChild(b);
    });
+
    box.style.display = data.data.length ? "block" : "none";
-  } catch(e) { box.style.display="none"; $("categoryNote").textContent=e.message; }
+  } catch(e) {
+   box.style.display="none";
+   $("categoryNote").textContent=e.message;
+  }
  }
+
  async function applyChanges() {
   const title = $("title").value.trim();
   const tags = $("tags").value.split(",").map(s=>s.trim()).filter(Boolean);
-  if (!title) {toast("Название трансляции не может быть пустым.");$("title").focus();return;}
-  if (tags.length>10 || tags.some(t=>!t || t.length>25 || /\s|[^\p{L}\p{N}_-]/u.test(t))) {
-   toast("Проверь теги: максимум 10, до 25 символов каждый, без пробелов и спецсимволов.");return;
+
+  if (!title) {
+   toast("Название трансляции не может быть пустым.");
+   $("title").focus();
+   return;
   }
-  if ($("category").value.trim() && !selectedGameId) {toast("Выбери категорию из выпадающих подсказок Twitch.");$("category").focus();return;}
-  const labels = [...document.querySelectorAll("[data-ccl]")].map(el=>({id:el.dataset.ccl,is_enabled:el.checked}));
-  const body = {title,broadcaster_language:$("language").value,tags,content_classification_labels:labels};
+
+  if (tags.length>10 || tags.some(t=>!t || t.length>25 || /\s|[^\p{L}\p{N}_-]/u.test(t))) {
+   toast("Проверь теги: максимум 10, до 25 символов каждый, без пробелов и спецсимволов.");
+   return;
+  }
+
+  if ($("category").value.trim() && !selectedGameId) {
+   toast("Выбери категорию из выпадающих подсказок Twitch.");
+   $("category").focus();
+   return;
+  }
+
+  const labels = [...document.querySelectorAll("[data-ccl]")].map(el=>({
+   id:el.dataset.ccl,
+   is_enabled:el.checked
+  }));
+
+  const body = {
+   title,
+   broadcaster_language:$("language").value,
+   tags,
+   content_classification_labels:labels
+  };
+
   if (selectedGameId) body.game_id=selectedGameId;
-  setStatus("Отправляю изменения в Twitch…","pending"); $("apply").disabled=true;
-  try {await api("channels?broadcaster_id="+encodeURIComponent(user.id),{method:"PATCH",body:JSON.stringify(body)});
-   setStatus("Изменения успешно отправлены в Twitch.","ok");toast("Настройки канала обновлены!");
-  } catch(e) {setStatus(e.message,"error");toast(e.message);}
-  finally {$("apply").disabled=false;}
- }
- $("connect").addEventListener("click",()=>connect().catch(e=>{setStatus(e.message,"error");toast(e.message);}));
- $("disconnect").addEventListener("click",()=>{accessToken="";refreshToken="";sessionStorage.removeItem(TOKEN_KEY);sessionStorage.removeItem(REFRESH_KEY);setConnected(false);$("accountNote").textContent="Twitch отключён.";setStatus("Сначала подключи Twitch.");});
- $("apply").addEventListener("click",applyChanges);
- $("reload").addEventListener("click",()=>loadChannel().catch(e=>{setStatus(e.message,"error");toast(e.message);}));
- $("title").addEventListener("input",updateCounters); $("tags").addEventListener("input",updateCounters);
- $("category").addEventListener("input",()=>{clearTimeout(searchTimer);searchTimer=setTimeout(searchCategories,350);});
- document.addEventListener("click",e=>{if(!e.target.closest(".category-wrap"))$("suggestions").style.display="none";});
- (async()=>{
-  setConnected(false); updateCounters();
+
+  setStatus("Отправляю изменения в Twitch…","pending");
+  $("apply").disabled=true;
+
   try {
-   if (location.search.includes("error=")) {const p=new URLSearchParams(location.search);throw new Error(p.get("error_description")||p.get("error"));}
+   await api("channels?broadcaster_id="+encodeURIComponent(user.id), {
+    method:"PATCH",
+    body:JSON.stringify(body)
+   });
+
+   setStatus("Изменения успешно отправлены в Twitch.","ok");
+   toast("Настройки канала обновлены!");
+  } catch(e) {
+   setStatus(e.message,"error");
+   toast(e.message);
+  } finally {
+   $("apply").disabled=false;
+  }
+ }
+
+ $("connect").addEventListener("click",()=>connect().catch(e=>{
+  setStatus(e.message,"error");
+  toast(e.message);
+ }));
+
+ $("disconnect").addEventListener("click",()=>{
+  accessToken="";
+  refreshToken="";
+  user=null;
+
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(REFRESH_KEY);
+
+  setConnected(false);
+  $("accountNote").textContent="Twitch отключён.";
+  setStatus("Сначала подключи Twitch.");
+ });
+
+ $("apply").addEventListener("click",applyChanges);
+
+ $("reload").addEventListener("click",()=>loadChannel().catch(e=>{
+  setStatus(e.message,"error");
+  toast(e.message);
+ }));
+
+ $("title").addEventListener("input",updateCounters);
+ $("tags").addEventListener("input",updateCounters);
+
+ $("category").addEventListener("input",()=>{
+  clearTimeout(searchTimer);
+  searchTimer=setTimeout(searchCategories,350);
+ });
+
+ document.addEventListener("click",e=>{
+  if(!e.target.closest(".category-wrap")) $("suggestions").style.display="none";
+ });
+
+ (async()=>{
+  setConnected(false);
+  updateCounters();
+
+  try {
+   if (location.search.includes("error=")) {
+    const p=new URLSearchParams(location.search);
+    throw new Error(p.get("error_description")||p.get("error"));
+   }
+
    const exchanged = await exchangeCode();
-   if (exchanged || accessToken) {setStatus("Проверяю подключение…","pending");await loadChannel();}
-  } catch(e) {setConnected(false);setStatus(e.message,"error");toast(e.message);}
+
+   if (exchanged || accessToken) {
+    setStatus("Проверяю подключение…","pending");
+    await loadChannel();
+   }
+  } catch(e) {
+   setConnected(false);
+   setStatus(e.message,"error");
+   toast(e.message);
+  }
  })();
 })();
 </script>
